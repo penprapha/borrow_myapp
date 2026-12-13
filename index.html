@@ -170,4 +170,335 @@
       white-space: pre-wrap;
     }
 
-    /* ครอบตารางให้เลื่อนแนวนอนได้
+    /* ครอบตารางให้เลื่อนแนวนอนได้หากจอแคบ ป้องกันการล้นหน้าจอ iPad */
+    .table-wrapper {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.95rem;
+    }
+
+    th, td {
+      padding: 12px 14px;
+      border-bottom: 1px solid #e5e7eb;
+    }
+
+    th {
+      background-color: #f9fafb;
+      font-weight: 600;
+      color: #374151;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background-color: #f9fafb;
+    }
+
+    /* ป้ายสถานะ */
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .badge-borrowed {
+      background-color: #fef3c7;
+      color: #92400e;
+    }
+
+    .badge-returned {
+      background-color: #d1fae5;
+      color: #065f46;
+    }
+
+    .text-center {
+      text-align: center;
+      color: #6b7280;
+      padding: 24px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <div class="header">
+      <h1>รายการยืม-คืนอุปกรณ์กีฬา</h1>
+      <button type="button" onclick="fetchBorrowList()">รีเฟรชข้อมูล</button>
+    </div>
+
+    <!-- แผงแสดง Error บนหน้าจอ -->
+    <div id="error-panel" role="alert">
+      <strong>เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล</strong>
+      <span id="error-message">ไม่สามารถโหลดข้อมูลได้</span>
+      <div id="error-detail"></div>
+    </div>
+
+    <!-- [จุดที่ 2: เพิ่มฟอร์มกรอกของที่ยืมและผู้ยืม พร้อมปุ่มบันทึก] -->
+    <form id="borrow-form" class="borrow-form" onsubmit="handleAddBorrow(event)" novalidate>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="input-item">ของที่ยืม (item)</label>
+          <input type="text" id="input-item" placeholder="เช่น ลูกฟุตบอล, ไม้แบดมินตัน">
+          <div id="error-item" class="field-error"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="input-borrower">ผู้ยืม (borrower)</label>
+          <input type="text" id="input-borrower" placeholder="เช่น สมชาย ใจดี">
+          <div id="error-borrower" class="field-error"></div>
+        </div>
+
+        <div class="form-submit">
+          <button type="submit" id="btn-save" class="btn-save">บันทึกการยืม</button>
+        </div>
+      </div>
+    </form>
+
+    <!-- ตารางแสดงข้อมูล -->
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 60px;">ID</th>
+            <th>อุปกรณ์ (item)</th>
+            <th>ผู้ยืม (borrower)</th>
+            <th style="width: 120px;">สถานะ (status)</th>
+            <th style="width: 170px;">วันเวลาที่ยืม (created_at)</th>
+          </tr>
+        </thead>
+        <tbody id="table-body">
+          <tr>
+            <td colspan="5" class="text-center">กำลังโหลดข้อมูล...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    // ตั้งค่า URL และคีย์สาธารณะของโปรเจกต์
+    const PROJECT_URL = "https://hoownmglrmvfhlkonyiv.supabase.co/rest/v1/";
+    const PUBLIC_ANON_KEY = "sb_publishable_VZ8IPea6HgphNvifAjUKXw_n50aSDhr";
+
+    const errorPanel = document.getElementById("error-panel");
+    const errorMessage = document.getElementById("error-message");
+    const errorDetail = document.getElementById("error-detail");
+    const tableBody = document.getElementById("table-body");
+
+    // ฟังก์ชันแสดง Error บนหน้าจอ
+    function showError(title, detail) {
+      errorMessage.textContent = title;
+      errorDetail.textContent = typeof detail === "object" ? JSON.stringify(detail, null, 2) : String(detail);
+      errorPanel.style.display = "block";
+    }
+
+    // ฟังก์ชันซ่อน Error
+    function hideError() {
+      errorPanel.style.display = "none";
+      errorDetail.textContent = "";
+    }
+
+    // ฟังก์ชันจัดรูปแบบวันเวลาให้อ่านง่าย
+    function formatDateTime(isoString) {
+      if (!isoString) return "-";
+      const date = new Date(isoString);
+      if (isNaN(date.getTime())) return isoString;
+      return date.toLocaleString("th-TH", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    }
+
+    // ฟังก์ชันป้องกัน XSS เมื่อนำข้อความมาแสดงใน HTML
+    function escapeHTML(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    // [จุดที่ 3: เพิ่มฟังก์ชันตรวจสอบฟอร์มและบันทึกข้อมูลใหม่ลงตาราง borrow]
+    async function handleAddBorrow(event) {
+      event.preventDefault();
+      hideError();
+
+      const itemInput = document.getElementById("input-item");
+      const borrowerInput = document.getElementById("input-borrower");
+      const itemError = document.getElementById("error-item");
+      const borrowerError = document.getElementById("error-borrower");
+      const saveBtn = document.getElementById("btn-save");
+
+      const itemValue = itemInput.value.trim();
+      const borrowerValue = borrowerInput.value.trim();
+
+      // ล้างข้อความเตือนเดิมก่อนตรวจสอบ
+      itemInput.classList.remove("input-error");
+      borrowerInput.classList.remove("input-error");
+      itemError.textContent = "";
+      borrowerError.textContent = "";
+
+      let hasError = false;
+
+      if (!itemValue) {
+        itemInput.classList.add("input-error");
+        itemError.textContent = "กรุณากรอกชื่อของที่ยืม";
+        hasError = true;
+      }
+
+      if (!borrowerValue) {
+        borrowerInput.classList.add("input-error");
+        borrowerError.textContent = "กรุณากรอกชื่อผู้ยืม";
+        hasError = true;
+      }
+
+      if (hasError) return;
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = "กำลังบันทึก...";
+
+      try {
+        const cleanUrl = PROJECT_URL.replace(/\/+$/, "");
+        const baseRestUrl = cleanUrl.endsWith("/rest/v1") ? cleanUrl : `${cleanUrl}/rest/v1`;
+        const endpoint = `${baseRestUrl}/borrow`;
+
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "apikey": PUBLIC_ANON_KEY,
+            "Authorization": `Bearer ${PUBLIC_ANON_KEY}`,
+            "Content-Type": "application/json",
+            "Prefer": "return=representation"
+          },
+          body: JSON.stringify({
+            item: itemValue,
+            borrower: borrowerValue,
+            status: "ยืมอยู่"
+          })
+        });
+
+        if (!response.ok) {
+          let errBody = "";
+          try {
+            errBody = await response.json();
+          } catch (_) {
+            errBody = await response.text();
+          }
+          throw {
+            status: response.status,
+            statusText: response.statusText,
+            details: errBody
+          };
+        }
+
+        // ล้างค่าในฟอร์มเมื่อบันทึกสำเร็จ และโหลดรายการตารางใหม่
+        itemInput.value = "";
+        borrowerInput.value = "";
+        await fetchBorrowList();
+
+      } catch (err) {
+        showError(
+          err.status ? `บันทึกไม่สำเร็จ: HTTP Error ${err.status} (${err.statusText})` : "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์เพื่อบันทึกข้อมูลได้",
+          err.details || err.message || err
+        );
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "บันทึกการยืม";
+      }
+    }
+
+    // ฟังก์ชันดึงข้อมูลทั้งหมดจากตาราง borrow
+    async function fetchBorrowList() {
+      hideError();
+      tableBody.innerHTML = '<tr><td colspan="5" class="text-center">กำลังโหลดข้อมูล...</td></tr>';
+
+      try {
+        // จัดการ URL ให้รองรับทั้งกรณีที่ลงท้ายด้วย /rest/v1/ หรือไม่มี
+        const cleanUrl = PROJECT_URL.replace(/\/+$/, "");
+        const baseRestUrl = cleanUrl.endsWith("/rest/v1") ? cleanUrl : `${cleanUrl}/rest/v1`;
+        const endpoint = `${baseRestUrl}/borrow?select=*&order=id.desc`;
+
+        const response = await fetch(endpoint, {
+          method: "GET",
+          headers: {
+            "apikey": PUBLIC_ANON_KEY,
+            "Authorization": `Bearer ${PUBLIC_ANON_KEY}`,
+            "Content-Type": "application/json"
+          }
+        });
+
+        // หากเซิร์ฟเวอร์ตอบกลับมาเป็น Error (เช่น 401, 404, 500)
+        if (!response.ok) {
+          let errBody = "";
+          try {
+            errBody = await response.json();
+          } catch (_) {
+            errBody = await response.text();
+          }
+          throw {
+            status: response.status,
+            statusText: response.statusText,
+            details: errBody
+          };
+        }
+
+        const data = await response.json();
+        renderTable(data);
+
+      } catch (err) {
+        tableBody.innerHTML = '<tr><td colspan="5" class="text-center">ไม่สามารถแสดงข้อมูลได้</td></tr>';
+        showError(
+          err.status ? `HTTP Error ${err.status} (${err.statusText})` : "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้ (Network / CORS Error)",
+          err.details || err.message || err
+        );
+      }
+    }
+
+    // ฟังก์ชันสร้างแถวในตาราง
+    function renderTable(rows) {
+      if (!Array.isArray(rows) || rows.length === 0) {
+        tableBody.innerHTML = '<tr><td colspan="5" class="text-center">ยังไม่มีข้อมูลการยืมอุปกรณ์กีฬา (หรือยังไม่ได้เปิดสิทธิ์อ่านข้อมูล RLS Policy)</td></tr>';
+        return;
+      }
+
+      tableBody.innerHTML = rows.map(row => {
+        const isReturned = row.status === "คืนแล้ว";
+        const badgeClass = isReturned ? "badge-returned" : "badge-borrowed";
+
+        return `
+          <tr>
+            <td>${escapeHTML(row.id)}</td>
+            <td><strong>${escapeHTML(row.item)}</strong></td>
+            <td>${escapeHTML(row.borrower)}</td>
+            <td><span class="badge ${badgeClass}">${escapeHTML(row.status)}</span></td>
+            <td>${escapeHTML(formatDateTime(row.created_at))}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // โหลดข้อมูลทันทีเมื่อเปิดหน้าเว็บ
+    window.addEventListener("DOMContentLoaded", fetchBorrowList);
+  </script>
+</body>
+</html>
